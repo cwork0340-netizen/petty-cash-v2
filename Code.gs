@@ -417,7 +417,7 @@ function number_(value) { return value === null || value === '' || typeof value 
 function normalizeDate_(value) { var date = value || Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd'); if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw codedError_('validation_error', 'transactionDate must use YYYY-MM-DD'); if (date > Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd')) throw codedError_('validation_error', 'transactionDate must not be in the future'); return date; }
 function normalizeReceiptStatus_(value) { var values = ['not_required', 'pending', 'submitted', 'verified', 'rejected']; if (values.indexOf(value) === -1) throw codedError_('validation_error', 'Invalid receiptStatus'); return value; }
 function isManager_(actorId) { return V2_TEST_ADMIN_ACTORS.indexOf(actorId) !== -1; }
-function findById_(items, id) { return items.filter(function(item) { return item.id === id; })[0] || null; }
+function findById_(items, id) { var matches = items.filter(function(item) { return item.id === id; }); if (matches.length > 1) throw codedError_('duplicate_id', 'Multiple records share the same id; resolve the duplicates in the sheet first'); return matches[0] || null; }
 function sum_(items, key) { return items.reduce(function(total, item) { return total + number_(item[key]); }, 0); }
 function byUpdatedDesc_(a, b) { return String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)); }
 function byDateDesc_(a, b) { return String(b.createdAt || b.countedAt).localeCompare(String(a.createdAt || a.countedAt)); }
