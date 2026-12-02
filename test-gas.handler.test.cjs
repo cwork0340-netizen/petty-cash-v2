@@ -47,7 +47,7 @@ test('proxy forwards only allow-listed POST JSON and normalizes the response env
     return { ok: true, json: async () => ({ success: true, apiVersion: 'internal-version', transaction: { id: 'tx-test' } }) };
   };
   const res = responseRecorder();
-  await handler({ method: 'POST', body: { action: 'addAdvance', companyId: 'company-a-test', amount: 100, requestId: 'req-1' } }, res);
+  await handler({ method: 'POST', headers: { 'content-type': 'application/json' }, body: { action: 'addAdvance', companyId: 'company-a-test', amount: 100, requestId: 'req-1' } }, res);
   if (savedUrl === undefined) delete process.env.V2_TEST_GAS_URL;
   else process.env.V2_TEST_GAS_URL = savedUrl;
   if (savedKey === undefined) delete process.env.V2_TEST_GAS_KEY;

@@ -43,8 +43,12 @@ var AUDIT_HEADERS = [
   'reason', 'actorId', 'createdAt'
 ];
 
+// 會改動資料的動作只接受 POST：用網址（GET）就能寫入，等於「點一個連結就能改帳」。
+var V2_READ_ACTIONS = ['getHomeData', 'getRecords', 'getAudit'];
 function doGet(e) {
-  return jsonResponse_(dispatch_(String((e.parameter || {}).action || ''), (e.parameter || {})));
+  var params = e.parameter || {};
+  if (V2_READ_ACTIONS.indexOf(String(params.action || '')) === -1) return jsonResponse_(failure_(codedError_('method_not_allowed', 'This action requires POST')));
+  return jsonResponse_(dispatch_(String(params.action || ''), params));
 }
 
 function doPost(e) {
@@ -381,8 +385,10 @@ function appendObject_(sheet, headers, object) {
 function encode_(value) {
   if (value === null || typeof value === 'undefined') return '';
   if (typeof value === 'object') return JSON.stringify(value);
-  return value;
+  return safeCell_(value);
 }
+// 試算表會把開頭是 = + - @（或定位字元、換行）的文字當成公式執行。在前面加一個單引號，讓它維持純文字。
+function safeCell_(value) { return typeof value === 'string' && /^[=+\-@\t\r]/.test(value) ? "'" + value : value; }
 function decode_(key, value) {
   if (value === '') return null;
   if (key === 'amount' || key === 'actualExpense' || key === 'returnedCash' || key === 'revision' ||
@@ -396,18 +402,19 @@ function requireCompany_(companyId) {
   return companyId;
 }
 function publicCompany_(companyId) { return { id: companyId, name: V2_COMPANIES[companyId].name, initialCash: V2_COMPANIES[companyId].initialCash }; }
-function requireText_(value, name) { if (typeof value !== 'string' || !value.trim()) throw codedError_('validation_error', name + ' is required'); return value.trim(); }
-function nullableText_(value) { return typeof value === 'string' && value.trim() ? value.trim() : null; }
+function requireText_(value, name) { if (typeof value !== 'string' || !value.trim()) throw codedError_('validation_error', name + ' is required'); if (value.trim().length > 500) throw codedError_('validation_error', name + ' is too long (max 500)'); return value.trim(); }
+function nullableText_(value) { var text = typeof value === 'string' && value.trim() ? value.trim() : null; if (text && text.length > 500) throw codedError_('validation_error', 'text is too long (max 500)'); return text; }
 function requireAmount_(value, name) {
   if (value === null || value === '' || typeof value === 'undefined') {
     throw codedError_('validation_error', name + ' is required');
   }
   var number = Number(value);
   if (!Number.isInteger(number) || number < 0) throw codedError_('validation_error', name + ' must be a non-negative integer');
+  if (number > 9999999) throw codedError_('validation_error', name + ' must not exceed 9999999');
   return number;
 }
 function number_(value) { return value === null || value === '' || typeof value === 'undefined' ? 0 : Number(value); }
-function normalizeDate_(value) { var date = value || Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd'); if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw codedError_('validation_error', 'transactionDate must use YYYY-MM-DD'); return date; }
+function normalizeDate_(value) { var date = value || Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd'); if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw codedError_('validation_error', 'transactionDate must use YYYY-MM-DD'); if (date > Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd')) throw codedError_('validation_error', 'transactionDate must not be in the future'); return date; }
 function normalizeReceiptStatus_(value) { var values = ['not_required', 'pending', 'submitted', 'verified', 'rejected']; if (values.indexOf(value) === -1) throw codedError_('validation_error', 'Invalid receiptStatus'); return value; }
 function isManager_(actorId) { return V2_TEST_ADMIN_ACTORS.indexOf(actorId) !== -1; }
 function findById_(items, id) { return items.filter(function(item) { return item.id === id; })[0] || null; }

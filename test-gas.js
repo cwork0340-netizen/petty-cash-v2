@@ -26,6 +26,8 @@ module.exports = async function testGasProxy(req, res) {
   if (req.method !== 'GET' && req.method !== 'POST') {
     return reply(res, 405, { error: error('method_not_allowed', 'Only GET and POST are supported') });
   }
+  const blockedRequest = guardRequest(req);
+  if (blockedRequest) return reply(res, blockedRequest.status, { error: blockedRequest.error });
 
   const target = process.env.V2_TEST_GAS_URL;
   const testApiKey = process.env.V2_TEST_GAS_KEY;
@@ -81,6 +83,27 @@ module.exports = async function testGasProxy(req, res) {
     apiVersion: API_VERSION
   }));
 };
+
+// 防止「跨站偽造請求」：來自別的網站的請求、用網址（GET）寫入、或非 JSON 格式的寫入，一律拒絕。
+const READ_ACTIONS = new Set(['getHomeData', 'getRecords', 'getAudit']);
+function guardRequest(req) {
+  const h = req.headers || {};
+  const blocked = (status, code, message) => ({ status: status, error: error(code, message) });
+  const site = String(h['sec-fetch-site'] || '');
+  if (site && site !== 'same-origin' && site !== 'none') return blocked(403, 'cross_site_request_blocked', 'Cross-site requests are not allowed');
+  if (h.origin) {
+    const host = String(h['x-forwarded-host'] || h.host || '').split(',')[0].trim().toLowerCase();
+    let originHost = '';
+    try { originHost = new URL(String(h.origin)).host.toLowerCase(); } catch (_) { originHost = ''; }
+    if (!host || originHost !== host) return blocked(403, 'cross_site_request_blocked', 'Cross-site requests are not allowed');
+  }
+  if (req.method === 'GET') {
+    if (!READ_ACTIONS.has(String((req.query || {}).action || ''))) return blocked(405, 'method_not_allowed', 'This action requires POST');
+  } else if (!/^application\/json\b/i.test(String(h['content-type'] || ''))) {
+    return blocked(415, 'unsupported_media_type', 'Requests must be application/json');
+  }
+  return null;
+}
 
 function readPayload(req) {
   if (req.method === 'GET') return Object.assign({}, req.query || {});

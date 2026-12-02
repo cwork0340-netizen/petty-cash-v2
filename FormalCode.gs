@@ -47,7 +47,13 @@ var FORMAL_AUDIT_LABELS = ['編號', '公司代號', '資料類型', '資料編�
 var FORMAL_OPENING_LABELS = ['開帳時間', '公司代號', '公司名稱', '開帳現金', '資料來源', '列入收入', '列入支出', '建立時間'];
 var FORMAL_HISTORICAL_LABELS = ['編號', '公司代號', '原始交易編號', '原始日期', '原始類型', '原始金額', '狀態', '登錄人', '建立時間', '備註', '請求編號'];
 
-function doGet(e) { return json_(dispatch_(String((e.parameter || {}).action || ''), e.parameter || {})); }
+// 會改動資料的動作只接受 POST：用網址（GET）就能寫入，等於「點一個連結就能改帳」。
+var FORMAL_READ_ACTIONS = ['getHomeData', 'getRecords', 'getAudit', 'getHandlers'];
+function doGet(e) {
+  var params = e.parameter || {};
+  if (FORMAL_READ_ACTIONS.indexOf(String(params.action || '')) === -1) return json_(failure_(coded_('method_not_allowed', '此動作不接受 GET 請求')));
+  return json_(dispatch_(String(params.action || ''), params));
+}
 function doPost(e) {
   try { return json_(dispatch_('', JSON.parse(e.postData.contents || '{}'))); }
   catch (error) { return json_(failure_(error)); }
@@ -152,17 +158,17 @@ function addOpening_(payload) {
 
 function create_(payload, type) {
   var companyId = requireCompanyId_(payload.companyId); var actor = text_(payload.actorId, 'actorId'); var requestId = text_(payload.requestId, 'requestId');
-  var createdAt = now_();
-  if (payload.transactionDate && new Date(payload.transactionDate).getTime() < new Date(FORMAL_CUTOFF_AT).getTime()) {
+  var createdAt = now_(); var txDate = payload.transactionDate ? dateInput_(payload.transactionDate, 'transactionDate') : null;
+  if (txDate && new Date(txDate).getTime() < new Date(FORMAL_CUTOFF_AT).getTime()) {
     var historicalHeaders = ['id', 'companyId', 'originalId', 'originalDate', 'originalType', 'originalAmount', 'status', 'enteredBy', 'createdAt', 'note', 'requestId']; var historicalSheet = sheet_(FORMAL_SHEETS.historical, historicalHeaders); var historicalRows = objects_(historicalSheet, historicalHeaders); var historicalDuplicate = historicalRows.filter(function(r) { return r.requestId === requestId; })[0]; if (historicalDuplicate) return success_({ historicalPending: historicalDuplicate, posted: false, idempotent: true, requestId: requestId });
-    var historical = { id: 'HIST-' + Utilities.getUuid(), companyId: companyId, originalId: payload.originalId || null, originalDate: payload.transactionDate, originalType: type, originalAmount: amount_(payload.amount), status: 'pending', enteredBy: actor, createdAt: createdAt, note: '切換前交易，保留於歷史待整理，不列入新版帳面', requestId: requestId };
+    var historical = { id: 'HIST-' + Utilities.getUuid(), companyId: companyId, originalId: optText_(payload.originalId, 'originalId', 100), originalDate: txDate, originalType: type, originalAmount: amount_(payload.amount), status: 'pending', enteredBy: actor, createdAt: createdAt, note: '切換前交易，保留於歷史待整理，不列入新版帳面', requestId: requestId };
     append_(historicalSheet, historicalHeaders, historical);
     audit_(companyId, 'historical_pending', historical.id, 'create', null, historical, 'before_cutover', actor);
     return success_({ historicalPending: historical, posted: false, requestId: requestId });
   }
   var rows = readTx_(companyId); var duplicate = rows.filter(function(r) { return r.requestId === requestId; })[0];
   if (duplicate) return success_({ transaction: duplicate, ledgerCash: ledger_(companyId, rows), idempotent: true, requestId: requestId });
-  var amount = amount_(payload.amount); var pending = payload.syncStatus === 'pending_sync'; var tx = { id: 'TX-' + Utilities.getUuid(), companyId: companyId, transactionDate: payload.transactionDate || createdAt, transactionType: type, amount: amount, purpose: text_(payload.purpose, 'purpose'), handlerId: text_(payload.handlerId || actor, 'handlerId'), cashStatus: pending ? 'pending_sync' : (type === 'advance' ? 'open' : 'settled'), actualExpense: null, returnedCash: null, receiptStatus: payload.receiptStatus || (type === 'replenishment' ? 'not_required' : 'pending'), receiptReference: payload.receiptReference || null, settledAt: pending ? null : (type === 'advance' ? null : createdAt), settledBy: pending ? null : (type === 'advance' ? null : actor), requestId: requestId, revision: 1, periodStatus: 'open', originalId: payload.originalId || null, correctionReason: payload.correctionReason || null, createdAt: createdAt, createdBy: actor, updatedAt: createdAt };
+  var amount = amount_(payload.amount); var pending = payload.syncStatus === 'pending_sync'; var tx = { id: 'TX-' + Utilities.getUuid(), companyId: companyId, transactionDate: txDate || createdAt, transactionType: type, amount: amount, purpose: text_(payload.purpose, 'purpose', 300), handlerId: text_(payload.handlerId || actor, 'handlerId', 50), cashStatus: pending ? 'pending_sync' : (type === 'advance' ? 'open' : 'settled'), actualExpense: null, returnedCash: null, receiptStatus: receiptStatus_(payload.receiptStatus) || (type === 'replenishment' ? 'not_required' : 'pending'), receiptReference: optText_(payload.receiptReference, 'receiptReference', 100), settledAt: pending ? null : (type === 'advance' ? null : createdAt), settledBy: pending ? null : (type === 'advance' ? null : actor), requestId: requestId, revision: 1, periodStatus: 'open', originalId: optText_(payload.originalId, 'originalId', 100), correctionReason: optText_(payload.correctionReason, 'correctionReason', 500), createdAt: createdAt, createdBy: actor, updatedAt: createdAt };
   append_(sheet_(FORMAL_SHEETS[companyId], FORMAL_TX_HEADERS), FORMAL_TX_HEADERS, tx); verifyWritten_(FORMAL_SHEETS[companyId], FORMAL_TX_HEADERS, tx.id); audit_(companyId, 'transaction', tx.id, 'create', null, tx, null, actor);
   return success_({ transaction: tx, ledgerCash: ledger_(companyId, rows.concat([tx])), requestId: requestId });
 }
@@ -175,15 +181,15 @@ function editTransaction_(payload) {
   if (!tx) throw coded_('not_found', '找不到這筆交易紀錄');
   if (tx.periodStatus === 'closed') throw coded_('period_closed', '已關帳的紀錄無法修改，請改用更正紀錄處理');
   var before = Object.assign({}, tx);
-  if (payload.purpose != null) tx.purpose = text_(payload.purpose, 'purpose');
+  if (payload.purpose != null) tx.purpose = text_(payload.purpose, 'purpose', 300);
   if (payload.amount != null) tx.amount = amount_(payload.amount);
-  if (payload.handlerId != null) tx.handlerId = text_(payload.handlerId, 'handlerId');
-  if (payload.receiptStatus != null) tx.receiptStatus = String(payload.receiptStatus);
-  if (payload.receiptReference != null) tx.receiptReference = String(payload.receiptReference);
-  if (payload.transactionDate != null) tx.transactionDate = text_(payload.transactionDate, 'transactionDate');
+  if (payload.handlerId != null) tx.handlerId = text_(payload.handlerId, 'handlerId', 50);
+  if (payload.receiptStatus != null) tx.receiptStatus = receiptStatus_(payload.receiptStatus) || tx.receiptStatus;
+  if (payload.receiptReference != null) tx.receiptReference = optText_(payload.receiptReference, 'receiptReference', 100) || '';
+  if (payload.transactionDate != null) tx.transactionDate = dateInput_(payload.transactionDate, 'transactionDate');
   tx.revision = Number(tx.revision || 1) + 1; tx.updatedAt = now_();
   update_(sheet, FORMAL_TX_HEADERS, tx);
-  audit_(companyId, 'transaction', tx.id, 'edit', before, tx, String(payload.reason || '手動編輯'), actor);
+  audit_(companyId, 'transaction', tx.id, 'edit', before, tx, (optText_(payload.reason, 'reason', 500) || '手動編輯'), actor);
   return success_({ transaction: tx, ledgerCash: ledger_(companyId, readTx_(companyId)) });
 }
 
@@ -207,7 +213,7 @@ function adjustment_(payload) {
   var rows = readTx_(companyId); var duplicate = rows.filter(function(r) { return r.requestId === requestId; })[0];
   if (duplicate) return success_({ transaction: duplicate, ledgerCash: ledger_(companyId, rows), idempotent: true, requestId: requestId });
   var amount = amount_(payload.amount); var createdAt = now_();
-  var tx = { id: 'TX-' + Utilities.getUuid(), companyId: companyId, transactionDate: createdAt, transactionType: 'adjustment', amount: amount, purpose: '調整：' + reason, handlerId: text_(payload.handlerId || actor, 'handlerId'), cashStatus: 'settled', actualExpense: null, returnedCash: null, receiptStatus: 'not_required', receiptReference: null, settledAt: createdAt, settledBy: actor, requestId: requestId, revision: 1, periodStatus: 'open', originalId: null, correctionReason: reason, direction: direction, createdAt: createdAt, createdBy: actor, updatedAt: createdAt };
+  var tx = { id: 'TX-' + Utilities.getUuid(), companyId: companyId, transactionDate: createdAt, transactionType: 'adjustment', amount: amount, purpose: '調整：' + reason, handlerId: text_(payload.handlerId || actor, 'handlerId', 50), cashStatus: 'settled', actualExpense: null, returnedCash: null, receiptStatus: 'not_required', receiptReference: null, settledAt: createdAt, settledBy: actor, requestId: requestId, revision: 1, periodStatus: 'open', originalId: null, correctionReason: reason, direction: direction, createdAt: createdAt, createdBy: actor, updatedAt: createdAt };
   append_(sheet_(FORMAL_SHEETS[companyId], FORMAL_TX_HEADERS), FORMAL_TX_HEADERS, tx); verifyWritten_(FORMAL_SHEETS[companyId], FORMAL_TX_HEADERS, tx.id); audit_(companyId, 'transaction', tx.id, 'create', null, tx, reason, actor);
   return success_({ transaction: tx, ledgerCash: ledger_(companyId, rows.concat([tx])), requestId: requestId });
 }
@@ -220,7 +226,7 @@ function settle_(payload) {
   if (payload.revision != null && Number(payload.revision) !== Number(tx.revision)) throw coded_('revision_conflict', '這筆資料已被更新，請重新整理頁面後再結清');
   var actual = amount_(payload.actualExpense), returned = amount_(payload.returnedCash); var difference = tx.amount - actual - returned;
   if (difference !== 0) throw coded_('settlement_difference', '結清金額須平衡：預支金額 = 實際支出 + 找零帶回');
-  tx.actualExpense = actual; tx.returnedCash = returned; tx.cashStatus = 'settled'; tx.receiptStatus = payload.receiptStatus || 'pending'; tx.settledAt = now_(); tx.settledBy = text_(payload.actorId, 'actorId'); tx.revision = Number(tx.revision || 1) + 1; tx.updatedAt = now_();
+  tx.actualExpense = actual; tx.returnedCash = returned; tx.cashStatus = 'settled'; tx.receiptStatus = receiptStatus_(payload.receiptStatus) || 'pending'; tx.settledAt = now_(); tx.settledBy = text_(payload.actorId, 'actorId'); tx.revision = Number(tx.revision || 1) + 1; tx.updatedAt = now_();
   update_(sheet_(FORMAL_SHEETS[companyId], FORMAL_TX_HEADERS), FORMAL_TX_HEADERS, tx); audit_(companyId, 'transaction', tx.id, 'settle', null, tx, null, tx.settledBy);
   return success_({ transaction: tx, ledgerCash: ledger_(companyId, readTx_(companyId)) });
 }
@@ -228,7 +234,7 @@ function settle_(payload) {
 function count_(payload) {
   var companyId = requireCompanyId_(payload.companyId); var actor = text_(payload.actorId, 'actorId'); var requestId = text_(payload.requestId, 'requestId'); var existing = objects_(countsSheet_(), FORMAL_COUNT_HEADERS).filter(function(r) { return r.requestId === requestId; })[0]; if (existing) return success_({ cashCount: existing, ledgerCash: existing.ledgerCash, idempotent: true }); var actual = amount_(payload.actualCash); var rows = readTx_(companyId); var ledger = ledger_(companyId, rows); var difference = actual - ledger;
   if (difference !== 0 && !String(payload.reason || '').trim()) throw coded_('reason_required', '盤點有差額時必須填寫原因');
-  var count = { id: 'COUNT-' + Utilities.getUuid(), companyId: companyId, countedAt: now_(), countedBy: text_(payload.handlerId || actor, 'handlerId'), ledgerCash: ledger, actualCash: actual, difference: difference, reason: payload.reason || null, status: difference === 0 ? 'resolved' : 'open', createdAt: now_(), requestId: requestId, denominations: payload.denominations || {} };
+  var count = { id: 'COUNT-' + Utilities.getUuid(), companyId: companyId, countedAt: now_(), countedBy: text_(payload.handlerId || actor, 'handlerId', 50), ledgerCash: ledger, actualCash: actual, difference: difference, reason: optText_(payload.reason, 'reason', 500), status: difference === 0 ? 'resolved' : 'open', createdAt: now_(), requestId: requestId, denominations: denominations_(payload.denominations) };
   append_(countsSheet_(), FORMAL_COUNT_HEADERS, count); verifyWritten_(FORMAL_SHEETS.counts, FORMAL_COUNT_HEADERS, count.id); audit_(companyId, 'cash_count', count.id, 'create', null, count, count.reason, count.countedBy);
   return success_({ cashCount: count, ledgerCash: ledger });
 }
@@ -239,9 +245,9 @@ function editCount_(payload) {
   if (!count) throw coded_('not_found', '找不到這筆盤點紀錄');
   var before = Object.assign({}, count);
   if (payload.actualCash != null) { count.actualCash = amount_(payload.actualCash); count.difference = count.actualCash - Number(count.ledgerCash || 0); count.status = count.difference === 0 ? 'resolved' : count.status; }
-  if (payload.reason != null) count.reason = String(payload.reason);
+  if (payload.reason != null) count.reason = optText_(payload.reason, 'reason', 500) || '';
   update_(sheet, FORMAL_COUNT_HEADERS, count);
-  audit_(companyId, 'cash_count', count.id, 'edit', before, count, String(payload.editReason || '手動編輯'), actor);
+  audit_(companyId, 'cash_count', count.id, 'edit', before, count, (optText_(payload.editReason, 'editReason', 500) || '手動編輯'), actor);
   return success_({ cashCount: count });
 }
 
@@ -267,7 +273,7 @@ function correction_(payload) {
 }
 
 function closePeriod_(payload) {
-  var companyId = requireCompanyId_(payload.companyId); var actor = text_(payload.actorId, 'actorId'); var period = text_(payload.period, 'period'); var rows = readTx_(companyId); var changed = 0;
+  var companyId = requireCompanyId_(payload.companyId); var actor = text_(payload.actorId, 'actorId'); var period = periodInput_(payload.period); var rows = readTx_(companyId); var changed = 0;
   rows.forEach(function(tx) { if (String(tx.transactionDate).slice(0, 7) === period && tx.periodStatus !== 'closed') { tx.periodStatus = 'closed'; tx.updatedAt = now_(); update_(sheet_(FORMAL_SHEETS[companyId], FORMAL_TX_HEADERS), FORMAL_TX_HEADERS, tx); audit_(companyId, 'period', period, 'close', { id: tx.id, periodStatus: 'open' }, { id: tx.id, periodStatus: 'closed' }, 'month_close', actor); changed += 1; } });
   return success_({ companyId: companyId, period: period, closedRecords: changed });
 }
@@ -315,16 +321,40 @@ function requireFormalApiKey_(payload) { var expected = PropertiesService.getScr
 function sheet_(name, headers) { var sheet = spreadsheet_().getSheetByName(name); if (!sheet) throw new Error('Missing V2 sheet: ' + name); if (sheet.getLastRow() === 0) sheet.getRange(1, 1, 1, headers.length).setValues([headers]); return sheet; }
 function header_(sheet, labels) { sheet.getRange(1, 1, 1, labels.length).setValues([labels]); }
 function spreadsheet_() { var id = PropertiesService.getScriptProperties().getProperty(FORMAL_SPREADSHEET_PROPERTY); if (!id) throw coded_('not_configured', 'FORMAL_SPREADSHEET_ID is not configured'); return SpreadsheetApp.openById(id); }
-function append_(sheet, headers, obj) { sheet.appendRow(headers.map(function(h) { return obj[h] == null ? '' : typeof obj[h] === 'object' ? JSON.stringify(obj[h]) : obj[h]; })); }
-function update_(sheet, headers, obj) { var rows = sheet.getDataRange().getValues(); for (var i = 1; i < rows.length; i += 1) if (String(rows[i][0]) === String(obj.id)) { sheet.getRange(i + 1, 1, 1, headers.length).setValues([headers.map(function(h) { return obj[h] == null ? '' : obj[h]; })]); return; } throw new Error('Record disappeared'); }
+function append_(sheet, headers, obj) { sheet.appendRow(headers.map(function(h) { return obj[h] == null ? '' : typeof obj[h] === 'object' ? JSON.stringify(obj[h]) : safeCell_(obj[h]); })); }
+function update_(sheet, headers, obj) { var rows = sheet.getDataRange().getValues(); for (var i = 1; i < rows.length; i += 1) if (String(rows[i][0]) === String(obj.id)) { sheet.getRange(i + 1, 1, 1, headers.length).setValues([headers.map(function(h) { return obj[h] == null ? '' : safeCell_(obj[h]); })]); return; } throw new Error('Record disappeared'); }
 function objects_(sheet, headers) { if (sheet.getLastRow() < 2) return []; return sheet.getRange(2, 1, sheet.getLastRow() - 1, headers.length).getValues().map(function(row) { var o = {}; headers.forEach(function(h, i) { o[h] = row[i]; }); return o; }); }
 function audit_(companyId, type, entityId, action, before, after, reason, actor) { append_(sheet_(FORMAL_SHEETS.audit, FORMAL_AUDIT_HEADERS), FORMAL_AUDIT_HEADERS, { id: 'AUD-' + Utilities.getUuid(), companyId: companyId, entityType: type, entityId: entityId, action: action, before: before, after: after, reason: reason, actorId: actor, createdAt: now_() }); }
-function amount_(v) { var n = Number(v); if (!Number.isInteger(n) || n < 0) throw coded_('validation_error', '金額必須是不小於 0 的整數'); return n; }
+var FORMAL_MAX_AMOUNT = 9999999; // 與前端相同：後端不能比畫面寬鬆
+function amount_(v) { if (v === null || v === undefined || v === '') throw coded_('validation_error', '金額為必填'); var n = Number(v); if (!Number.isInteger(n) || n < 0) throw coded_('validation_error', '金額必須是不小於 0 的整數'); if (n > FORMAL_MAX_AMOUNT) throw coded_('validation_error', '金額不可超過 ' + FORMAL_MAX_AMOUNT); return n; }
+
+// 試算表會把開頭是 = + - @（或定位字元、換行）的文字當成公式執行。在前面加一個單引號，讓它維持純文字。
+function safeCell_(v) { return typeof v === 'string' && /^[=+\-@\t\r]/.test(v) ? "'" + v : v; }
+var FORMAL_RECEIPT_STATUSES = ['not_required', 'pending', 'submitted', 'verified', 'rejected'];
+function receiptStatus_(v) { if (v == null || v === '') return null; if (FORMAL_RECEIPT_STATUSES.indexOf(String(v)) === -1) throw coded_('validation_error', '收據狀態不正確'); return String(v); }
+// 日期必須是 YYYY-MM-DD（或完整的 ISO 時間），而且不能晚於台北時間的今天。
+function dateInput_(v, name) {
+  var s = String(v == null ? '' : v).trim();
+  if (!/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})?)?$/.test(s) || isNaN(new Date(s).getTime())) throw coded_('validation_error', '日期格式不正確，請使用 YYYY-MM-DD');
+  if (s.slice(0, 10) > Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd')) throw coded_('validation_error', '日期不可晚於今天');
+  return s;
+}
+function periodInput_(v) { var s = String(v == null ? '' : v).trim(); if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(s)) throw coded_('validation_error', '月份格式不正確，請使用 YYYY-MM'); return s; }
+// 選填的自由文字：沒填回傳 null；填了就限制長度。
+function optText_(v, name, max) { if (v == null || String(v).trim() === '') return null; var s = String(v).trim(); if (s.length > (max || 500)) throw coded_('validation_error', name + ' 過長（上限 ' + (max || 500) + ' 字）'); return s; }
+// 盤點面額明細：只收「面額 → 數量」，數量是 0 到 100000 的整數，最多 20 種面額。
+function denominations_(v) {
+  if (v == null || v === '') return {};
+  if (typeof v !== 'object' || Array.isArray(v)) throw coded_('validation_error', '面額明細格式不正確');
+  var keys = Object.keys(v); if (keys.length > 20) throw coded_('validation_error', '面額明細過多');
+  var out = {}; keys.forEach(function(k) { var n = Number(v[k]); if (!/^\d{1,5}$/.test(k) || !Number.isInteger(n) || n < 0 || n > 100000) throw coded_('validation_error', '面額明細內容不正確'); out[k] = n; });
+  return out;
+}
 // Sheets silently reinterprets a text cell as a date if it ever looked date-like, so
 // getValues() can hand back a Date object where a plain reason string was written.
 // Treat that as "no reason on file" instead of leaking Date#toString() into the UI.
 function safeReasonText_(v) { return v instanceof Date ? '' : String(v || '').trim(); }
-function text_(v, name) { if (!String(v || '').trim()) throw coded_('validation_error', name + ' is required'); return String(v).trim(); }
+function text_(v, name, max) { if (!String(v || '').trim()) throw coded_('validation_error', name + ' is required'); var s = String(v).trim(); if (s.length > (max || 500)) throw coded_('validation_error', name + ' 過長（上限 ' + (max || 500) + ' 字）'); return s; }
 function now_() { return new Date().toISOString(); }
 function coded_(code, message) { var e = new Error(message); e.code = code; return e; }
 function success_(data) { data.success = true; data.apiVersion = FORMAL_API_VERSION; return data; }
