@@ -238,5 +238,5 @@ test('vercel.json sends the security headers on every response', () => {
 test('front end still uses JSON POST for writes and GET only for read actions', () => {
   const html = fs.readFileSync(__dirname + '/index.html', 'utf8');
   assert.match(html, /method:'POST',headers:\{'Content-Type':'application\/json'/);
-  assert.match(html, /const actions=formalMode\?\['getHomeData','getRecords','getAudit','getHandlers'\]:\['getHomeData','getRecords','getAudit'\]/);
+  assert.match(html, /const actions=formalMode\?\['getHomeData','getRecords','getHandlers'\]:\['getHomeData','getRecords'\]/);
 });

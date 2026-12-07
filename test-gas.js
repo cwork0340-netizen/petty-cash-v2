@@ -61,7 +61,7 @@ module.exports = async function testGasProxy(req, res) {
       method: req.method,
       headers: { Accept: 'application/json', ...(req.method === 'POST' ? { 'Content-Type': 'application/json' } : {}) },
       body: req.method === 'POST' ? JSON.stringify(payload) : undefined,
-      signal: AbortSignal.timeout(10000)
+      signal: AbortSignal.timeout(25000)
     });
   } catch (networkError) {
     return reply(res, 502, { error: error('test_backend_unavailable', 'The test backend could not be reached') });

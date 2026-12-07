@@ -25,7 +25,7 @@ module.exports = async function formalGasProxy(req, res) {
   try {
     const url = new URL(target);
     if (req.method === 'GET') Object.keys(payload).forEach((key) => { if (payload[key] != null) url.searchParams.set(key, String(payload[key])); });
-    upstream = await fetch(url, { method: req.method, headers: { Accept: 'application/json', ...(req.method === 'POST' ? { 'Content-Type': 'application/json' } : {}) }, body: req.method === 'POST' ? JSON.stringify(payload) : undefined, signal: AbortSignal.timeout(10000) });
+    upstream = await fetch(url, { method: req.method, headers: { Accept: 'application/json', ...(req.method === 'POST' ? { 'Content-Type': 'application/json' } : {}) }, body: req.method === 'POST' ? JSON.stringify(payload) : undefined, signal: AbortSignal.timeout(25000) });
   } catch (networkError) { return reply(res, 502, { error: error('formal_backend_unavailable', 'The formal backend could not be reached') }); }
   let data;
   try { data = await upstream.json(); }

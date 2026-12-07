@@ -47,11 +47,11 @@ test('settlement discrepancy requires a reason and remains pending', () => {
 
 test('backend read-only mode maps test API records without enabling writes', () => {
   assert.match(html, /function backendRecord/);
-  assert.match(html, /getRecords','getAudit/);
-  assert.match(html, /const actions=formalMode\?\['getHomeData','getRecords','getAudit','getHandlers'\]:\['getHomeData','getRecords','getAudit'\]/);
+  assert.match(html, /async function loadAudit\(\)/);
+  assert.match(html, /const actions=formalMode\?\['getHomeData','getRecords','getHandlers'\]:\['getHomeData','getRecords'\]/);
   assert.match(html, /Promise\.all\(actions\.map\(async action=>/);
   assert.match(html, /const rawRecords=recordsData\?\.records\?\.records\|\|recordsData\?\.records\|\|\[\]/);
-  assert.match(html, /const rawAudit=auditData\?\.audit\?\.audit\|\|auditData\?\.audit\|\|\[\]/);
+  assert.match(html, /const raw=data\?\.audit\?\.audit\|\|data\?\.audit\|\|\[\]/);
   assert.match(html, /id="simple-receipt"/);
   assert.match(html, /儲存到測試帳本/);
   assert.match(html, /盤點備註（選填）/);
